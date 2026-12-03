@@ -536,7 +536,7 @@ VIEWS.add = async (main) => {
     $('#addNewPlace').classList.toggle('hide', loc !== '__new');
     $('#addFolderBox').innerHTML = loc === '__new' || !loc ? '' : (p && p.drive_folder_id
       ? `<label class="f">โฟลเดอร์เก็บรูป<div class="row"><a class="btn sm sec" target="_blank" href="https://drive.google.com/drive/folders/${esc(p.drive_folder_id)}">เปิดโฟลเดอร์ Drive</a></div></label>`
-      : `<div class="note">สถานที่นี้ยังไม่ผูกโฟลเดอร์ Drive <button class="btn sm" id="bindFolder" style="margin-left:6px">ผูกโฟลเดอร์</button></div>`);
+      : `<div class="note info small">ระบบจะหา/สร้างโฟลเดอร์ Drive ของสถานที่นี้ให้อัตโนมัติตอนบันทึก <button class="btn sm sec" id="bindFolder" style="margin-left:6px">เลือกโฟลเดอร์เอง</button></div>`);
     const bf = $('#bindFolder'); if (bf) bf.onclick = () => bindFolderDialog(loc, () => folderBox());
   };
   $('#addPlace').onchange = () => { S.add.loc = $('#addPlace').value; folderBox(); refreshCode(); };
@@ -570,18 +570,18 @@ VIEWS.add = async (main) => {
   $('#addSave').onclick = async () => {
     const loc = $('#addPlace').value; const p = (S.places || []).find(x => x.loc === loc);
     if (!loc || loc === '__new') return toast('เลือกสถานที่ก่อน', true);
-    if (!p || !p.drive_folder_id) return toast('สถานที่นี้ยังไม่ผูกโฟลเดอร์ Drive', true);
     if (!photo) return toast('แนบรูปก่อน', true);
     const name = $('#addName').value.trim(); if (!name) return toast('ใส่ชื่อทรัพย์สิน', true);
     const res = await guard(async () => {
       const code = (await api('assets.nextCode', { prefix: u.prefix, loc })).codes[0];
       const a = {
-        code, seq: codeSeq(code), name, location: p.location || loc, made_date: $('#addMade').value.trim() || S.cfg.today,
+        code, seq: codeSeq(code), name, location: (p && p.location) || placeName(loc) || loc, made_date: $('#addMade').value.trim() || S.cfg.today,
         price: blankish($('#addPrice').value) || 'N/A', warranty: blankish($('#addWarranty').value) || 'N/A', pv: blankish($('#addPv').value),
         purchase_date: blankish($('#addPurchase').value), note: blankish($('#addNote').value),
         header_title: u.header_title || `ทะเบียนทรัพย์สิน | ${u.name}`, org_name: ORG_NAME, created_by: CREATED_BY,
       };
-      const up = await run('driveUpload', { folderId: p.drive_folder_id, name: fileNameFor(a, photo.ext), mime: photo.mime, b64: photo.b64 });
+      const folderId = await ensurePlaceFolder(loc, u.prefix);
+      const up = await run('driveUpload', { folderId, name: fileNameFor(a, photo.ext), mime: photo.mime, b64: photo.b64 });
       a.drive_file_id = up.id;
       const r = await api('assets.upsert', { mode: 'insert', rows: [a] });
       if (!r.inserted) throw new Error('รหัส ' + code + ' ถูกใช้ไปแล้ว ลองกดบันทึกใหม่');
@@ -595,6 +595,47 @@ VIEWS.add = async (main) => {
     renderRecent(); refreshCode();
   };
 };
+
+/* หาโฟลเดอร์ Drive ของสถานที่ให้อัตโนมัติ (ใช้ได้ทั้งมือถือและคอม):
+   มีอยู่แล้ว → ใช้เลย · ยังไม่ผูก → ดูว่ารูปเดิมของสถานที่นั้นอยู่โฟลเดอร์ย่อยไหน (จับคู่ทั้งหน่วยงานครั้งเดียว)
+   → ไม่ได้ ใช้ชื่อโฟลเดอร์ที่ตรงกัน → ไม่เจอ สร้างโฟลเดอร์ใหม่ชื่อเดียวกับสถานที่ แล้วจำไว้ในระบบ */
+async function ensurePlaceFolder(loc, prefix) {
+  const u = (prefix && (S.units || []).find(x => x.prefix === prefix)) || S.unit;
+  const findP = l => (S.places || []).find(x => x.loc === l && (!x.prefix || x.prefix === u.prefix));
+  let p = findP(loc);
+  if (p && p.drive_folder_id) return p.drive_folder_id;
+  if (!u.drive_folder_id) throw new Error('หน่วยงานนี้ยังไม่ได้ผูกโฟลเดอร์หลักใน Google Drive — ' + (isUnitUser() ? 'แจ้งผู้ดูแลระบบ (ADM-PR)' : 'ไปที่ “ตั้งค่าหน่วยงาน” ก่อน'));
+  const subs = await run('driveListSubfolders', u.drive_folder_id);
+  const save = async (l, fid) => {
+    const q = findP(l); const name = (q && q.location) || placeName(l) || l;
+    await api('places.save', { place: { prefix: u.prefix, loc: l, location: name, drive_folder_id: fid } });
+    if (q) q.drive_folder_id = fid; else (S.places = S.places || []).push({ prefix: u.prefix, loc: l, location: name, drive_folder_id: fid });
+  };
+  // 1) จากรูปเดิม: รูปของสถานที่ไหนอยู่โฟลเดอร์ย่อยไหน (ผูกให้ทุกสถานที่ของหน่วยงานในครั้งเดียว)
+  const mine = S.unit && S.unit.prefix === u.prefix ? (S.assets || []) : [];
+  if (subs.length && mine.some(a => a.drive_file_id && !(findP(codeLoc(a.code)) || {}).drive_folder_id) && (isOwner() || can('import'))) {
+    const byFile = new Map();
+    for (let i = 0; i < subs.length; i += 6) {
+      await Promise.all(subs.slice(i, i + 6).map(sf => run('driveListImages', sf.id).then(r => (r.files || []).forEach(f => byFile.set(f.id, sf.id))).catch(() => null)));
+    }
+    const vote = {};
+    mine.forEach(a => { const f = a.drive_file_id && byFile.get(a.drive_file_id); if (!f) return; const l = codeLoc(a.code); (vote[l] = vote[l] || {})[f] = (vote[l][f] || 0) + 1; });
+    for (const [l, v] of Object.entries(vote)) {
+      const q = findP(l); if (q && q.drive_folder_id) continue;
+      const best = Object.entries(v).sort((x, y) => y[1] - x[1])[0][0];
+      await save(l, best).catch(() => null);
+    }
+    p = findP(loc); if (p && p.drive_folder_id) return p.drive_folder_id;
+  }
+  // 2) จากชื่อโฟลเดอร์ · 3) สร้างใหม่ (ถ้ามีชื่อซ้ำอยู่แล้ว ระบบใช้โฟลเดอร์เดิม)
+  const name = (p && p.location) || placeName(loc) || loc;
+  const norm = x => String(x || '').toLowerCase().replace(/[\s._\-()]+/g, '');
+  const f = subs.find(x => norm(x.name) === norm(name)) || subs.find(x => norm(x.name) === norm(loc))
+    || subs.find(x => norm(loc).length >= 3 && norm(x.name).startsWith(norm(loc)));
+  const fid = f ? f.id : (await run('driveCreateFolder', u.drive_folder_id, name)).id;
+  await save(loc, fid);
+  return fid;
+}
 
 function bindFolderDialog(loc, done) {
   const u = S.unit; const dlg = $('#dlg');
@@ -675,9 +716,8 @@ function editDialog(code, after) {
     const ok = await guard(async () => {
       const merged = { ...a, ...fields };
       if (photo) {
-        const p = (S.places || []).find(x => x.loc === codeLoc(a.code));
-        if (!p || !p.drive_folder_id) throw new Error('สถานที่นี้ยังไม่ผูกโฟลเดอร์ Drive (ผูกได้ที่หน้า “เพิ่มทรัพย์สิน”)');
-        const up = await run('driveUpload', { folderId: p.drive_folder_id, name: fileNameFor(merged, photo.ext), mime: photo.mime, b64: photo.b64 });
+        const folderId = await ensurePlaceFolder(codeLoc(a.code), String(a.code).split('.')[0]);
+        const up = await run('driveUpload', { folderId, name: fileNameFor(merged, photo.ext), mime: photo.mime, b64: photo.b64 });
         fields.drive_file_id = up.id;
       } else if ($('#edRename').checked && a.drive_file_id) {
         const r = await run('driveRenameFile', a.drive_file_id, fileNameFor(merged, ''));
