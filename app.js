@@ -479,6 +479,16 @@ async function saveImport() {
   $$('button[data-qr]').forEach(b => b.onclick = () => { S.qr.loc = b.dataset.qr; S.qr.rows = {}; go('qr'); });
 }
 
+/* ตารางตัวย่อสถานที่มาตรฐาน (Rev.02) — [กลุ่ม, [[รหัส, ชื่อ, ใช้กับ ''=ทั้งคู่ 'c'=คอนโด 'v'=หมู่บ้าน]]] */
+const STD_PLACES = [["สำนักงาน & งานบริหาร",[["OFFI","สำนักงานนิติบุคคล",""],["MEET","ห้องประชุม",""],["PARC","ห้องพัสดุ / ห้องเก็บของ",""],["MAIL","จุดรับพัสดุ-ไปรษณีย์ลูกบ้าน",""],["LOBY","เคาน์เตอร์ / โถงต้อนรับ (ล็อบบี้)",""]]],["พื้นที่ส่วนกลาง & สันทนาการ",[["SWIM","สระว่ายน้ำ",""],["FITN","ห้องออกกำลังกาย (ฟิตเนส)",""],["YOKA","ห้องโยคะ (Yoga Studio)","c"],["BOXR","ห้องมวย (Boxing Room)","c"],["KIDR","ห้องเด็กเล่น (Kids Room)","c"],["GAME","ห้องเกมส์","c"],["THEA","ห้องดูหนัง / มินิเธียเตอร์","c"],["LIBR","ห้องสมุด / ห้องอ่านหนังสือ","c"],["COWO","Co-working Space","c"],["MULR","ห้องอเนกประสงค์ (ในอาคาร)",""],["CLUB","คลับเฮาส์ / สโมสร","v"],["PLAZ","ลานอเนกประสงค์ (กลางแจ้ง)","v"],["PLAY","สนามเด็กเล่น (กลางแจ้ง)","v"],["SPRT","สนามกีฬา","v"],["GARD","พื้นที่สวน / ภูมิทัศน์",""],["SKYG","สวนลอย / Sky Garden","c"],["ROOF","ดาดฟ้า / Sky Deck","c"],["POND","บ่อน้ำ / น้ำพุ / ทะเลสาบ","v"]]],["ทางสัญจร & ที่จอดรถ",[["CORI","โถงทางเดินตามชั้น (Corridor)","c"],["LIFT","โถงลิฟต์ / ห้องเครื่องลิฟต์","c"],["CARP","ที่จอดรถ",""],["TRAF","งานจราจร / ลานจอดรถ",""],["ROAD","ถนน / พื้นที่ส่วนกลางถนน","v"],["GATE","ป้อมยาม / ทางเข้า-ออกโครงการ","v"]]],["ห้องน้ำ & งานความสะอาด/ขยะ",[["TOIL","ห้องน้ำส่วนกลาง",""],["CLEA","งานรักษาความสะอาด (แม่บ้าน)",""],["RECY","ห้องเก็บขยะ / จุดพักขยะ & รีไซเคิล",""]]],["งานระบบ / วิศวกรรม & ความปลอดภัย",[["CONT","ห้องควบคุมงานช่าง",""],["MAIN","งานซ่อมบำรุงทั่วไป",""],["ELEC","ห้องไฟฟ้า / MDB / หม้อแปลง",""],["GENE","ห้องเครื่องกำเนิดไฟฟ้า (Generator)",""],["PUMP","ห้องปั๊มน้ำ / ระบบประปา",""],["WATR","หอถัง / ถังเก็บน้ำ (ประปาหมู่บ้าน)","v"],["WWTP","บ่อบำบัดน้ำเสีย",""],["CCTV","ระบบกล้องวงจรปิด (CCTV)",""],["FIRE","ระบบดับเพลิง / ถังดับเพลิง",""],["SECU","งานรักษาความปลอดภัย (รปภ.)",""],["LAMP","ไฟส่องสว่างส่วนกลาง / เสาไฟ","v"]]]];
+function stdPlaceOptions() {
+  const have = new Set(placesWithCounts().map(p => p.loc.toUpperCase()));
+  const tag = { c: ' · คอนโด', v: ' · หมู่บ้าน' };
+  return '<option value="">— เลือกสถานที่ —</option>' + STD_PLACES.map(([g, items]) => `<optgroup label="${esc(g)}">` +
+    items.map(([c, n, u]) => `<option value="${c}"${have.has(c) ? ' disabled' : ''}>${esc(n)} (${c})${tag[u] || ''}${have.has(c) ? ' · มีแล้ว' : ''}</option>`).join('') + '</optgroup>').join('') +
+    '<option value="__custom">อื่น ๆ (พิมพ์รหัสและชื่อเอง)</option>';
+}
+
 /* ลบสถานที่ที่ไม่มีทรัพย์สิน (ไม่ลบโฟลเดอร์/รูปใน Google Drive) */
 async function deletePlace(loc, done) {
   const u = S.unit; const pc = placesWithCounts().find(x => x.loc === loc);
@@ -506,11 +516,13 @@ VIEWS.add = async (main) => {
       <div id="addFolderBox"></div>
     </div>
     <div id="addNewPlace" class="hide" style="margin-top:12px">
-      <div class="grid g3">
-        <label class="f">รหัสสถานที่ (อังกฤษ เช่น LOBY, FITN, OFFI)<input id="npLoc" placeholder="LOBY"></label>
-        <label class="f">ชื่อสถานที่ (ไทย)<input id="npName" placeholder="ล็อบบี้"></label>
+      <label class="f">เลือกสถานที่ (ตามตารางตัวย่อสถานที่มาตรฐาน)<select id="npStd">${stdPlaceOptions()}</select></label>
+      <div class="grid g3" style="margin-top:10px">
+        <label class="f">รหัสสถานที่ (อังกฤษ)<input id="npLoc" placeholder="เลือกจากรายการด้านบน" autocapitalize="characters" spellcheck="false"></label>
+        <label class="f">ชื่อสถานที่ (ไทย)<input id="npName" placeholder="ชื่อที่แสดงบนการ์ด"></label>
         <label class="f">โฟลเดอร์ Drive<select id="npFolder"><option value="__create">สร้างโฟลเดอร์ใหม่ชื่อเดียวกับสถานที่</option></select></label>
       </div>
+      <div class="small muted" style="margin-top:6px">เลือกแล้วระบบใส่รหัสและชื่อให้อัตโนมัติ · ถ้ามีหลายจุด เติมชั้น/โซนท้ายรหัสได้ เช่น LOBY2, COWO7 · ไม่มีในรายการ เลือก “อื่น ๆ” แล้วพิมพ์เอง</div>
       <div class="row" style="margin-top:10px"><button class="btn sec" id="npLoad" ${u.drive_folder_id ? '' : 'disabled'}>โหลดโฟลเดอร์ที่มีอยู่</button><button class="btn" id="npSave">บันทึกสถานที่</button></div>
       ${u.drive_folder_id ? '' : `<div class="note" style="margin-top:8px">หน่วยงานนี้ยังไม่ได้ผูกโฟลเดอร์หลักใน Drive — ${isUnitUser() ? 'แจ้งผู้ดูแลระบบ (ADM-PR)' : 'ไปที่ “ตั้งค่าหน่วยงาน”'} ก่อน</div>`}
     </div>
@@ -558,13 +570,20 @@ VIEWS.add = async (main) => {
   };
   $('#addPlace').onchange = () => { S.add.loc = $('#addPlace').value; folderBox(); refreshCode(); };
   folderBox(); refreshCode();
+  $('#npStd').onchange = () => {
+    const v = $('#npStd').value;
+    if (v === '__custom') { $('#npLoc').value = ''; $('#npName').value = ''; $('#npLoc').focus(); return; }
+    const it = STD_PLACES.flatMap(g => g[1]).find(x => x[0] === v); if (!it) return;
+    $('#npLoc').value = it[0]; $('#npName').value = it[1];
+  };
   $('#npLoad').onclick = () => guard(async () => {
     const subs = await run('driveListSubfolders', u.drive_folder_id);
     $('#npFolder').innerHTML = '<option value="__create">สร้างโฟลเดอร์ใหม่ชื่อเดียวกับสถานที่</option>' + subs.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
   }, 'กำลังโหลดโฟลเดอร์…');
   $('#npSave').onclick = () => {
     const loc = $('#npLoc').value.trim(), name = $('#npName').value.trim();
-    if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(loc)) return toast('รหัสสถานที่ต้องเป็นภาษาอังกฤษ/ตัวเลข', true);
+    if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(loc)) return toast(loc ? 'รหัสสถานที่ต้องเป็นภาษาอังกฤษ/ตัวเลข' : 'เลือกสถานที่จากรายการก่อน', true);
+    if (placesWithCounts().some(x => x.loc.toLowerCase() === loc.toLowerCase())) return toast(`สถานที่รหัส ${loc} มีอยู่แล้ว — เลือกจากช่องสถานที่ด้านบน หรือเติมชั้น/โซนท้ายรหัส เช่น ${loc}2`, true);
     if (!name) return toast('ใส่ชื่อสถานที่', true);
     if (!u.drive_folder_id) return toast('ยังไม่ได้ผูกโฟลเดอร์หลักของหน่วยงาน', true);
     guard(async () => {
