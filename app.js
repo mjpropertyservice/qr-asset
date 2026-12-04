@@ -1443,17 +1443,61 @@ VIEWS.units = async (main) => {
   main.innerHTML = `
   <h2>ตั้งค่าหน่วยงาน</h2>
   <p class="sub">เพิ่มหน่วยงานใหม่ได้เอง: ตั้งรหัส ชื่อ โลโก้ สีการ์ด และผูกโฟลเดอร์หลักใน Google Drive</p>
-  <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px"><h3 style="margin:0">หน่วยงานทั้งหมด</h3><button class="btn" id="uNew">+ เพิ่มหน่วยงานใหม่</button></div>
+  <div class="card"><div class="row" style="justify-content:space-between;margin-bottom:8px"><h3 style="margin:0">หน่วยงานทั้งหมด</h3><div class="row">${S.units.some(u => !u.drive_folder_id) ? `<button class="btn sec" id="uFolders">สร้างโฟลเดอร์ Drive ให้หน่วยงานที่ยังไม่ผูก (${S.units.filter(u => !u.drive_folder_id).length})</button>` : ''}<button class="btn" id="uNew">+ เพิ่มหน่วยงานใหม่</button></div></div>
   <div class="tablewrap"><table><thead><tr><th>รหัส</th><th>ชื่อ</th><th>การ์ด</th><th>รายการ</th><th>โฟลเดอร์ Drive</th><th></th></tr></thead><tbody>
   ${S.units.map(u => `<tr><td><b>${esc(u.prefix)}</b></td><td>${esc(u.name)}</td><td><code>${esc(u.card_fn)}</code></td><td>${u.asset_count || 0}</td>
     <td>${u.drive_folder_id ? `<a target="_blank" href="https://drive.google.com/drive/folders/${esc(u.drive_folder_id)}">เปิด</a>` : '<span class="pill warn">ยังไม่ผูก</span>'}</td>
     <td><button class="btn sm sec" data-edit="${esc(u.prefix)}">แก้ไข</button></td></tr>`).join('')}
   </tbody></table></div></div>
   <div id="uForm"></div>`;
+  if ($('#uFolders')) $('#uFolders').onclick = () => bulkUnitFolders();
   $('#uNew').onclick = () => { S.uedit = { isNew: true, prefix: '', name: '', subtitle: '', header_title: '', drive_folder_id: '', theme: { ...THEME_DEF }, logo_house: null, logo_mj: (S.units.find(u => u.logo_mj) || {}).logo_mj || null, sort: 100, active: true }; renderUnitForm(); };
   $$('button[data-edit]').forEach(b => b.onclick = () => { const u = S.units.find(x => x.prefix === b.dataset.edit); S.uedit = JSON.parse(JSON.stringify({ ...u, isNew: false })); S.uedit.theme = { ...THEME_DEF, ...(u.theme || {}) }; renderUnitForm(); });
   if (S.uedit) renderUnitForm();
 };
+/* สร้างโฟลเดอร์หลักใน Google Drive ให้ทุกหน่วยงานที่ยังไม่ผูก (โฟลเดอร์อยู่ใน Drive ของบัญชีที่ติดตั้ง Apps Script) */
+function bulkUnitFolders() {
+  const todo = S.units.filter(u => !u.drive_folder_id);
+  if (!todo.length) return toast('ทุกหน่วยงานผูกโฟลเดอร์แล้ว');
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<div class="dh"><h3>สร้างโฟลเดอร์ Drive ให้ ${todo.length} หน่วยงาน</h3><button class="x" data-close>×</button></div>
+    <div class="db">
+      <p style="margin:0 0 10px">วางลิงก์ <b>โฟลเดอร์แม่</b> ใน Google Drive ของบัญชีที่ติดตั้งระบบ (adm2019.mj) ระบบจะสร้างโฟลเดอร์ย่อยให้ทุกหน่วยงานในนั้น แล้วผูกให้อัตโนมัติ</p>
+      <label class="f">ลิงก์โฟลเดอร์แม่<input id="bfParent" placeholder="https://drive.google.com/drive/folders/…" spellcheck="false"></label>
+      <div class="small muted" style="margin-top:8px">ชื่อโฟลเดอร์ที่จะสร้าง เช่น “${esc(todo[0].prefix)} · ${esc(todo[0].name)}” · ถ้ามีโฟลเดอร์ชื่อนี้อยู่แล้วจะใช้โฟลเดอร์เดิม</div>
+      <div class="uchips" style="margin-top:10px">${todo.map(u => `<span class="uchip" title="${esc(u.name)}">${esc(u.prefix)}</span>`).join('')}</div>
+    </div>
+    <div class="df"><button class="btn sec" data-close>ยกเลิก</button><button class="btn" id="bfGo">สร้างและผูกโฟลเดอร์</button></div>`;
+  dlg.showModal();
+  $$('[data-close]', dlg).forEach(b => b.onclick = () => dlg.close());
+  $('#bfGo').onclick = async () => {
+    const parent = $('#bfParent').value.trim();
+    if (!/folders\/[A-Za-z0-9_-]{10,}|^[A-Za-z0-9_-]{20,}$/.test(parent)) return toast('วางลิงก์โฟลเดอร์ Google Drive ให้ถูกต้อง', true);
+    dlg.close();
+    const done = [], fail = [];
+    busy(true, 'กำลังตรวจโฟลเดอร์แม่…');
+    try {
+      const info = await run('driveFolderInfo', parent);
+      if (info.access === 'view') throw new Error('บัญชีที่ติดตั้งระบบไม่มีสิทธิ์แก้ไขโฟลเดอร์แม่นี้ — ใช้โฟลเดอร์ใน Drive ของ adm2019.mj หรือแชร์เป็นผู้แก้ไขก่อน');
+      for (let i = 0; i < todo.length; i++) {
+        const u = todo[i];
+        $('#busyText').textContent = `กำลังสร้างโฟลเดอร์ ${i + 1}/${todo.length} · ${u.prefix}`;
+        try {
+          const f = await run('driveCreateFolder', info.id, `${u.prefix} · ${u.name}`);
+          await api('units.save', { unit: { prefix: u.prefix, name: u.name, drive_folder_id: f.id } });
+          done.push(u.prefix);
+        } catch (e) { fail.push(u.prefix + ': ' + (e.message || e)); }
+      }
+    } catch (e) { toast(e.message || String(e), true); }
+    finally { busy(false); }
+    if (done.length || fail.length) {
+      await guard(() => loadUnits(), 'กำลังโหลดหน่วยงาน…');
+      toast(`ผูกโฟลเดอร์แล้ว ${done.length} หน่วยงาน${fail.length ? ' · ไม่สำเร็จ ' + fail.length : ''}`, !!fail.length);
+      if (fail.length) credentialsBox('บางหน่วยงานสร้างโฟลเดอร์ไม่สำเร็จ', fail.join('\n'), 'ลองกดปุ่มเดิมอีกครั้ง ระบบจะทำเฉพาะหน่วยงานที่ยังไม่ผูก');
+      go('units');
+    }
+  };
+}
 function mockCard(e) {
   const t = e.theme;
   return `<div class="mock"><div class="mh" style="background:linear-gradient(90deg,${t.head1},${t.head2});border-bottom-color:${t.accent}">
@@ -2396,6 +2440,35 @@ function passwordDialog(u, done) {
     if (await sendInvite(u.username, m) && done) done();
   };
 }
+/** ส่งชื่อผู้ใช้ + รหัสผ่านชั่วคราวทางอีเมล ให้หลายบัญชีพร้อมกัน (ทีละบัญชี) */
+async function bulkMailCredentials(list) {
+  if (!list.length) return;
+  if (!confirm(`ส่งชื่อผู้ใช้ + รหัสผ่านชั่วคราวทางอีเมลให้ ${list.length} บัญชี?\n\nแต่ละบัญชีจะได้รหัสสุ่มของตัวเอง และต้องเปลี่ยนรหัสเมื่อเข้าครั้งแรก\nใช้เวลาประมาณ ${Math.ceil(list.length * 5 / 60)} นาที — อย่าปิดหน้านี้ระหว่างส่ง`)) return;
+  const sent = [], manual = [], fail = [];
+  busy(true, 'กำลังส่งอีเมล…');
+  try {
+    for (let i = 0; i < list.length; i++) {
+      const u = list[i], pw = genPassword();
+      $('#busyText').textContent = `กำลังส่งอีเมล ${i + 1}/${list.length} · ${u.email}`;
+      try {
+        const r = await run('mailCredentials', u.username, pw);
+        if (r && r.mailed) sent.push(u.email);
+        else {
+          manual.push(`${u.email}  รหัสชั่วคราว: ${pw}  (${(r && r.mailError) || 'ส่งอีเมลไม่สำเร็จ'})`);
+          if (/โควตา|quota/i.test(String(r && r.mailError))) { list.slice(i + 1).forEach(x => fail.push(`${x.email}: ยังไม่ได้ส่ง (โควตาอีเมลวันนี้หมด ลองใหม่พรุ่งนี้)`)); break; }
+        }
+      } catch (e) {
+        fail.push(`${u.email}: ${e.message || e}`);
+        if (/โควตา|quota/i.test(String(e.message || e))) { list.slice(i + 1).forEach(x => fail.push(`${x.email}: ยังไม่ได้ส่ง (โควตาอีเมลวันนี้หมด)`)); break; }
+      }
+    }
+  } finally { busy(false); }
+  toast(`ส่งอีเมลแล้ว ${sent.length} บัญชี${manual.length + fail.length ? ' · มีรายการต้องตรวจ ' + (manual.length + fail.length) : ''}`, !!(manual.length + fail.length));
+  if (manual.length || fail.length) credentialsBox('ส่งไม่ครบทุกบัญชี',
+    [manual.length ? 'ตั้งรหัสแล้วแต่ส่งอีเมลไม่สำเร็จ — คัดลอกไปส่งเอง:\n' + manual.join('\n') : '', fail.length ? 'ยังไม่ได้ตั้งรหัส — กดปุ่มส่งอีกครั้งภายหลัง:\n' + fail.join('\n') : ''].filter(Boolean).join('\n\n'),
+    'รหัสผ่านในกล่องนี้จะไม่แสดงอีกหลังปิดหน้าต่าง');
+  go('users');
+}
 VIEWS.users = async (main) => {
   if (!S.user || S.user.role !== 'owner') { main.innerHTML = '<div class="card note">เฉพาะผู้ดูแลสูงสุดเท่านั้น</div>'; return; }
   const r = await guard(async () => { await loadRoles(); return api('users.list', {}); }, 'กำลังโหลดรายชื่อผู้ใช้…');
@@ -2405,9 +2478,10 @@ VIEWS.users = async (main) => {
   const uname = p => { const x = S.units.find(y => y.prefix === p); return x ? x.name : p; };
   const locked = u => u.locked_until && new Date(u.locked_until) > new Date();
   const status = u => !u.active ? '<span class="pill err">ระงับ</span>' : locked(u) ? '<span class="pill warn">ถูกล็อกชั่วคราว</span>'
-    : !u.has_password ? (u.setup_pending ? '<span class="pill warn">รอตั้งรหัสผ่าน</span>' : '<span class="pill err">ลิงก์เชิญหมดอายุ</span>')
+    : !u.has_password ? (u.setup_pending ? '<span class="pill warn">รอตั้งรหัสผ่าน</span>' : u.setup_kind ? '<span class="pill err">ลิงก์เชิญหมดอายุ</span>' : '<span class="pill gray">ยังไม่ได้ส่งบัญชี</span>')
     : u.must_change ? '<span class="pill warn">รอเปลี่ยนรหัสชั่วคราว</span>' : '<span class="pill ok">ใช้งาน</span>';
   const nUnit = users.filter(u => assignedRole(u.role)).length, nWait = users.filter(u => u.active && !u.has_password).length;
+  const unsent = users.filter(u => u.active && u.email && !u.has_password && !u.setup_kind);
   const cfg = S.cfg || {};
   const mailFrom = cfg.mailRelayUrl && cfg.mailRelaySet ? (cfg.mailFrom || 'Gmail กลาง (ยังไม่ได้ทดสอบส่ง)') : 'Gmail ของผู้ดูแล (บัญชีที่ติดตั้ง Apps Script)';
   main.innerHTML = `
@@ -2419,14 +2493,14 @@ VIEWS.users = async (main) => {
     <div class="stat"><span class="si or">${icon('clock')}</span><div><b>${nWait}</b><span>รอตั้งรหัสผ่าน</span></div></div>
   </div>
   <section class="panel" style="margin-top:16px">
-    <div class="ph"><h3>บัญชีทั้งหมด</h3><button class="btn" id="usNew">+ เชิญผู้ใช้ใหม่</button></div>
+    <div class="ph"><h3>บัญชีทั้งหมด</h3><div class="row">${unsent.length ? `<button class="btn sec" id="usBulk">ส่งอีเมลบัญชีให้ทุกคนที่ยังไม่ได้รับ (${unsent.length})</button>` : ''}<button class="btn" id="usNew">+ เชิญผู้ใช้ใหม่</button></div></div>
     <div class="tablewrap"><table><thead><tr><th>บัญชี (เข้าระบบด้วย)</th><th>สิทธิ์ / หน่วยงาน</th><th>สถานะ</th><th>เข้าใช้ล่าสุด</th><th></th></tr></thead><tbody>
     ${users.map(u => `<tr><td><div class="ucell"><span class="av">${esc((u.display_name || u.username).trim().charAt(0).toUpperCase())}</span><div><b>${esc(u.email || u.username)}</b>${u.username === S.user.username ? ' <span class="pill gray">คุณ</span>' : ''}<div class="small muted">${esc(u.display_name || '–')}${u.email && u.username !== u.email ? ' · ชื่อผู้ใช้ ' + esc(u.username) : ''}</div></div></div></td>
       <td>${rolePill(u.role)}${assignedRole(u.role) ? `<div class="uchips" style="margin-top:6px">${(u.units || []).map(p => `<span class="uchip" title="${esc(uname(p))}">${esc(p)}</span>`).join('')}</div>` : ''}</td>
       <td>${status(u)}</td><td class="small">${fmt(u.last_login)}</td>
       <td><div class="row" style="justify-content:flex-end;flex-wrap:nowrap">
         <button class="btn sm sec" data-ed="${esc(u.username)}">แก้ไขสิทธิ์</button>
-        ${u.active ? `<button class="btn sm sec" data-pw="${esc(u.username)}">${u.has_password ? 'รีเซ็ตรหัสผ่าน' : 'ส่งคำเชิญอีกครั้ง'}</button>` : ''}
+        ${u.active ? `<button class="btn sm sec" data-pw="${esc(u.username)}">${u.has_password ? 'รีเซ็ตรหัสผ่าน' : u.setup_kind ? 'ส่งคำเชิญอีกครั้ง' : 'ส่งบัญชี'}</button>` : ''}
         <button class="btn sm danger" data-del="${esc(u.username)}" ${u.username === S.user.username ? 'disabled title="ลบบัญชีของตัวเองไม่ได้"' : ''}>ลบบัญชี</button></div></td></tr>`).join('')}
     </tbody></table></div>
   </section>
@@ -2453,6 +2527,7 @@ VIEWS.users = async (main) => {
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="stSave">บันทึกการตั้งค่า</button></div>
   </section>`;
   bindEyes($('#mailPanel'));
+  if ($('#usBulk')) $('#usBulk').onclick = () => bulkMailCredentials(unsent);
   if ($('#stHere')) $('#stHere').onclick = () => { $('#stWeb').value = location.origin + location.pathname; };
   $('#stSave').onclick = async () => {
     const r2 = await guard(() => run('saveSettings', { webAppUrl: $('#stWeb').value.trim(), manualUrl: $('#stMan').value.trim() }), 'กำลังบันทึก…');
