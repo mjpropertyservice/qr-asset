@@ -90,14 +90,14 @@ function fileNameFor(a, ext) {
 }
 function readFileAsDataURL(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('อ่านไฟล์ไม่ได้')); r.readAsDataURL(file); }); }
 function loadImg(src) { return new Promise(res => { if (!src) return res(null); const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = src; }); }
-async function resizePhoto(file, maxSide = 1600) {
+async function resizePhoto(file, maxSide = 1280) {
   const url = await readFileAsDataURL(file);
   const im = await loadImg(url);
   if (!im) return { b64: url.split(',')[1], mime: file.type || 'image/jpeg', ext: (file.name.match(/\.[a-z0-9]+$/i) || ['.jpg'])[0] };
   const sc = Math.min(1, maxSide / Math.max(im.naturalWidth, im.naturalHeight));
   const c = document.createElement('canvas'); c.width = Math.round(im.naturalWidth * sc); c.height = Math.round(im.naturalHeight * sc);
   const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
-  const d = c.toDataURL('image/jpeg', 0.86);
+  const d = c.toDataURL('image/jpeg', 0.82);
   return { b64: d.split(',')[1], mime: 'image/jpeg', ext: '.jpg', preview: d };
 }
 function downloadBlob(blob, name) {
@@ -479,6 +479,14 @@ async function saveImport() {
   $$('button[data-qr]').forEach(b => b.onclick = () => { S.qr.loc = b.dataset.qr; S.qr.rows = {}; go('qr'); });
 }
 
+/* อุ่นเครื่องก่อนบันทึก: ให้ Apps Script ตรวจสิทธิ์โฟลเดอร์และเก็บแคชไว้ล่วงหน้า (ไม่รอผล ไม่แจ้งเตือน) */
+const WARM = {};
+function warmFolder(fid) {
+  if (!fid || !S.session) return;
+  const now = Date.now(); if (WARM[fid] && now - WARM[fid] < 4 * 60 * 1000) return;
+  WARM[fid] = now; run('driveFolderInfo', fid).catch(() => { delete WARM[fid]; });
+}
+
 /* ตารางตัวย่อสถานที่มาตรฐาน (Rev.02) — [กลุ่ม, [[รหัส, ชื่อ, ใช้กับ ''=ทั้งคู่ 'c'=คอนโด 'v'=หมู่บ้าน]]] */
 const STD_PLACES = [["สำนักงาน & งานบริหาร",[["OFFI","สำนักงานนิติบุคคล",""],["MEET","ห้องประชุม",""],["PARC","ห้องพัสดุ / ห้องเก็บของ",""],["MAIL","จุดรับพัสดุ-ไปรษณีย์ลูกบ้าน",""],["LOBY","เคาน์เตอร์ / โถงต้อนรับ (ล็อบบี้)",""]]],["พื้นที่ส่วนกลาง & สันทนาการ",[["SWIM","สระว่ายน้ำ",""],["FITN","ห้องออกกำลังกาย (ฟิตเนส)",""],["YOKA","ห้องโยคะ (Yoga Studio)","c"],["BOXR","ห้องมวย (Boxing Room)","c"],["KIDR","ห้องเด็กเล่น (Kids Room)","c"],["GAME","ห้องเกมส์","c"],["THEA","ห้องดูหนัง / มินิเธียเตอร์","c"],["LIBR","ห้องสมุด / ห้องอ่านหนังสือ","c"],["COWO","Co-working Space","c"],["MULR","ห้องอเนกประสงค์ (ในอาคาร)",""],["CLUB","คลับเฮาส์ / สโมสร","v"],["PLAZ","ลานอเนกประสงค์ (กลางแจ้ง)","v"],["PLAY","สนามเด็กเล่น (กลางแจ้ง)","v"],["SPRT","สนามกีฬา","v"],["GARD","พื้นที่สวน / ภูมิทัศน์",""],["SKYG","สวนลอย / Sky Garden","c"],["ROOF","ดาดฟ้า / Sky Deck","c"],["POND","บ่อน้ำ / น้ำพุ / ทะเลสาบ","v"]]],["ทางสัญจร & ที่จอดรถ",[["CORI","โถงทางเดินตามชั้น (Corridor)","c"],["LIFT","โถงลิฟต์ / ห้องเครื่องลิฟต์","c"],["CARP","ที่จอดรถ",""],["TRAF","งานจราจร / ลานจอดรถ",""],["ROAD","ถนน / พื้นที่ส่วนกลางถนน","v"],["GATE","ป้อมยาม / ทางเข้า-ออกโครงการ","v"]]],["ห้องน้ำ & งานความสะอาด/ขยะ",[["TOIL","ห้องน้ำส่วนกลาง",""],["CLEA","งานรักษาความสะอาด (แม่บ้าน)",""],["RECY","ห้องเก็บขยะ / จุดพักขยะ & รีไซเคิล",""]]],["งานระบบ / วิศวกรรม & ความปลอดภัย",[["CONT","ห้องควบคุมงานช่าง",""],["MAIN","งานซ่อมบำรุงทั่วไป",""],["ELEC","ห้องไฟฟ้า / MDB / หม้อแปลง",""],["GENE","ห้องเครื่องกำเนิดไฟฟ้า (Generator)",""],["PUMP","ห้องปั๊มน้ำ / ระบบประปา",""],["WATR","หอถัง / ถังเก็บน้ำ (ประปาหมู่บ้าน)","v"],["WWTP","บ่อบำบัดน้ำเสีย",""],["CCTV","ระบบกล้องวงจรปิด (CCTV)",""],["FIRE","ระบบดับเพลิง / ถังดับเพลิง",""],["SECU","งานรักษาความปลอดภัย (รปภ.)",""],["LAMP","ไฟส่องสว่างส่วนกลาง / เสาไฟ","v"]]]];
 function stdPlaceOptions() {
@@ -567,6 +575,7 @@ VIEWS.add = async (main) => {
       : `<div class="note info small">ระบบจะหา/สร้างโฟลเดอร์ Drive ของสถานที่นี้ให้อัตโนมัติตอนบันทึก <button class="btn sm sec" id="bindFolder" style="margin-left:6px">เลือกโฟลเดอร์เอง</button></div>${delBtn ? `<div class="row" style="margin-top:8px">${delBtn}</div>` : ''}`);
     const bf = $('#bindFolder'); if (bf) bf.onclick = () => bindFolderDialog(loc, () => folderBox());
     const db = $('#delPlace'); if (db) db.onclick = () => deletePlace(loc, () => { S.add.loc = ''; go('add'); });
+    warmFolder((p && p.drive_folder_id) || u.drive_folder_id);
   };
   $('#addPlace').onchange = () => { S.add.loc = $('#addPlace').value; folderBox(); refreshCode(); };
   folderBox(); refreshCode();
@@ -609,7 +618,8 @@ VIEWS.add = async (main) => {
     if (!photo) return toast('แนบรูปก่อน', true);
     const name = $('#addName').value.trim(); if (!name) return toast('ใส่ชื่อทรัพย์สิน', true);
     const res = await guard(async () => {
-      const code = (await api('assets.nextCode', { prefix: u.prefix, loc })).codes[0];
+      const pre = $('#addCode').value.trim();
+      const code = validCode(pre) && codeLoc(pre) === loc ? pre : (await api('assets.nextCode', { prefix: u.prefix, loc })).codes[0];
       const a = {
         code, seq: codeSeq(code), name, location: (p && p.location) || placeName(loc) || loc, made_date: $('#addMade').value.trim() || S.cfg.today,
         price: blankish($('#addPrice').value) || 'N/A', warranty: blankish($('#addWarranty').value) || 'N/A', pv: blankish($('#addPv').value),
@@ -619,8 +629,14 @@ VIEWS.add = async (main) => {
       const folderId = await ensurePlaceFolder(loc, u.prefix);
       const up = await run('driveUpload', { folderId, name: fileNameFor(a, photo.ext), mime: photo.mime, b64: photo.b64 });
       a.drive_file_id = up.id;
-      const r = await api('assets.upsert', { mode: 'insert', rows: [a] });
-      if (!r.inserted) throw new Error('รหัส ' + code + ' ถูกใช้ไปแล้ว ลองกดบันทึกใหม่');
+      let r = await api('assets.upsert', { mode: 'insert', rows: [a] });
+      if (!r.inserted) {
+        // มีคนบันทึกรหัสนี้ไปก่อน → ขอรหัสใหม่ เปลี่ยนชื่อรูปให้ตรง แล้วบันทึกอีกครั้ง
+        a.code = (await api('assets.nextCode', { prefix: u.prefix, loc })).codes[0]; a.seq = codeSeq(a.code);
+        await run('driveRenameFile', a.drive_file_id, fileNameFor(a, '').replace(/\.$/, '')).catch(() => null);
+        r = await api('assets.upsert', { mode: 'insert', rows: [a] });
+        if (!r.inserted) throw new Error('รหัส ' + a.code + ' ถูกใช้ไปแล้ว ลองกดบันทึกใหม่');
+      }
       return a;
     }, 'กำลังอัปโหลดรูปและบันทึก…');
     if (!res) return;
