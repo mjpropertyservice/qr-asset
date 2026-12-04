@@ -479,6 +479,19 @@ async function saveImport() {
   $$('button[data-qr]').forEach(b => b.onclick = () => { S.qr.loc = b.dataset.qr; S.qr.rows = {}; go('qr'); });
 }
 
+/* ลบสถานที่ที่ไม่มีทรัพย์สิน (ไม่ลบโฟลเดอร์/รูปใน Google Drive) */
+async function deletePlace(loc, done) {
+  const u = S.unit; const pc = placesWithCounts().find(x => x.loc === loc);
+  if (!pc) return toast('ไม่พบสถานที่นี้', true);
+  if (pc.count > 0) return toast(`สถานที่นี้ยังมีทรัพย์สิน ${pc.count} รายการ — ย้ายหรือลบทรัพย์สินก่อน`, true);
+  if (!confirm(`ลบสถานที่ “${pc.location || loc} (${loc})” ออกจากระบบ?\n\n• ลบได้เพราะยังไม่มีทรัพย์สินในสถานที่นี้\n• โฟลเดอร์และรูปใน Google Drive จะไม่ถูกลบ`)) return;
+  const r = await guard(() => api('places.save', { place: { prefix: u.prefix, loc }, remove: true }), 'กำลังลบสถานที่…');
+  if (!r) return;
+  S.places = (S.places || []).filter(x => !(x.loc === loc && (!x.prefix || x.prefix === u.prefix)));
+  toast('ลบสถานที่แล้ว: ' + (pc.location || loc));
+  if (done) done();
+}
+
 /* =================== เพิ่มทรัพย์สิน (แนบรูป) =================== */
 VIEWS.add = async (main) => {
   const u = S.unit;
@@ -534,10 +547,14 @@ VIEWS.add = async (main) => {
   const folderBox = () => {
     const loc = $('#addPlace').value; const p = (S.places || []).find(x => x.loc === loc);
     $('#addNewPlace').classList.toggle('hide', loc !== '__new');
+    // ลบสถานที่: เฉพาะสถานที่ที่ยังไม่มีทรัพย์สิน และบทบาทมีสิทธิ์ลบ
+    const pc = placesWithCounts().find(x => x.loc === loc);
+    const delBtn = p && pc && pc.count === 0 && can('delete') ? '<button class="btn sm danger" id="delPlace">ลบสถานที่นี้</button>' : '';
     $('#addFolderBox').innerHTML = loc === '__new' || !loc ? '' : (p && p.drive_folder_id
-      ? `<label class="f">โฟลเดอร์เก็บรูป<div class="row"><a class="btn sm sec" target="_blank" href="https://drive.google.com/drive/folders/${esc(p.drive_folder_id)}">เปิดโฟลเดอร์ Drive</a></div></label>`
-      : `<div class="note info small">ระบบจะหา/สร้างโฟลเดอร์ Drive ของสถานที่นี้ให้อัตโนมัติตอนบันทึก <button class="btn sm sec" id="bindFolder" style="margin-left:6px">เลือกโฟลเดอร์เอง</button></div>`);
+      ? `<label class="f">โฟลเดอร์เก็บรูป<div class="row"><a class="btn sm sec" target="_blank" href="https://drive.google.com/drive/folders/${esc(p.drive_folder_id)}">เปิดโฟลเดอร์ Drive</a>${delBtn}</div></label>`
+      : `<div class="note info small">ระบบจะหา/สร้างโฟลเดอร์ Drive ของสถานที่นี้ให้อัตโนมัติตอนบันทึก <button class="btn sm sec" id="bindFolder" style="margin-left:6px">เลือกโฟลเดอร์เอง</button></div>${delBtn ? `<div class="row" style="margin-top:8px">${delBtn}</div>` : ''}`);
     const bf = $('#bindFolder'); if (bf) bf.onclick = () => bindFolderDialog(loc, () => folderBox());
+    const db = $('#delPlace'); if (db) db.onclick = () => deletePlace(loc, () => { S.add.loc = ''; go('add'); });
   };
   $('#addPlace').onchange = () => { S.add.loc = $('#addPlace').value; folderBox(); refreshCode(); };
   folderBox(); refreshCode();
