@@ -153,6 +153,9 @@ async function go(tab) {
   const main = $('#main');
   if (!S.unit && tab !== 'units' && tab !== 'home' && tab !== 'manual' && tab !== 'users' && tab !== 'roles') { main.innerHTML = `<div class="card empty">ยังไม่มีหน่วยงาน — ${isUnitUser() ? 'แจ้งผู้ดูแลระบบ (ADM-PR) ให้เพิ่มสิทธิ์หน่วยงานให้บัญชีนี้' : 'ไปที่ “ตั้งค่าหน่วยงาน” เพื่อเพิ่ม'}</div>`; return; }
   if (tab !== 'units' && tab !== 'manual' && tab !== 'users' && tab !== 'roles') await guard(() => ensureData(), 'กำลังโหลดข้อมูลหน่วยงาน…');
+  if (S.user && Q.owner !== S.user.username) { Q.owner = S.user.username; qLoad(); qRender(); }
+  if (tab !== 'add' && S.add) S.add.render = null;
+  qPump();
   main.innerHTML = '';
   try { await VIEWS[tab](main); } catch (e) { console.error(e); main.innerHTML = `<div class="card note">เกิดข้อผิดพลาด: ${esc(e.message)}</div>`; }
   window.scrollTo(0, 0);
@@ -479,6 +482,99 @@ async function saveImport() {
   $$('button[data-qr]').forEach(b => b.onclick = () => { S.qr.loc = b.dataset.qr; S.qr.rows = {}; go('qr'); });
 }
 
+/* ---------- ผู้บันทึก (จำไว้ในเครื่องนี้ · ใช้ User หน่วยงานเดียวกันได้หลายคน) ---------- */
+const REC_ROLES = ['ผู้จัดการ', 'ผู้ช่วยผู้จัดการ', 'ธุรการ', 'ธุรการการเงิน', 'ช่างอาคาร'];
+function getRec() { try { const r = JSON.parse(lsGet('recorder') || 'null'); return r && r.name && r.role ? r : null; } catch (e) { return null; } }
+function recText(r) { return r ? `${r.name} · ${r.role}` : ''; }
+/** ช่องกรอกผู้บันทึก: ถ้าเคยกรอกในเครื่องนี้แล้วแสดงแบบย่อ กด “เปลี่ยน” เพื่อแก้ */
+function recBox(id) {
+  const r = getRec();
+  return `<div class="recbox" id="${id}">
+    <div class="row rb-view${r ? '' : ' hide'}" style="justify-content:space-between;align-items:center;gap:8px"><span>ผู้บันทึก: <b class="rb-name">${esc(r ? r.name : '')}</b> <span class="pill gray rb-role">${esc(r ? r.role : '')}</span></span><button type="button" class="btn sm sec rb-edit">เปลี่ยนผู้บันทึก</button></div>
+    <div class="grid g2 rb-form${r ? ' hide' : ''}">
+      <label class="f">ชื่อผู้บันทึก *<input class="rb-in" placeholder="ชื่อ-นามสกุล" value="${esc(r ? r.name : '')}" autocomplete="name"></label>
+      <label class="f">ตำแหน่งงาน *<select class="rb-sel"><option value="">— เลือกตำแหน่ง —</option>${REC_ROLES.map(x => `<option${r && r.role === x ? ' selected' : ''}>${x}</option>`).join('')}</select></label>
+    </div>
+    <div class="small muted rb-hint${r ? ' hide' : ''}" style="margin-top:4px">กรอกครั้งเดียว ระบบจำไว้ในเครื่องนี้ · ใช้ User หน่วยงานเดียวกันได้หลายคน แต่ละเครื่องใส่ชื่อของตัวเอง</div>
+  </div>`;
+}
+function bindRecBox(id) {
+  const box = $('#' + id); if (!box) return;
+  $('.rb-edit', box).onclick = () => { $('.rb-view', box).classList.add('hide'); $('.rb-form', box).classList.remove('hide'); $('.rb-hint', box).classList.remove('hide'); $('.rb-in', box).focus(); };
+}
+/** อ่านผู้บันทึกจากช่อง → จำไว้ในเครื่อง · ไม่ครบคืน null (แจ้งเตือนแล้ว) */
+function readRec(id) {
+  const box = $('#' + id); if (!box) return getRec();
+  if ($('.rb-form', box).classList.contains('hide')) return getRec();
+  const name = $('.rb-in', box).value.trim().replace(/\s+/g, ' '), role = $('.rb-sel', box).value;
+  if (!name) { toast('กรอกชื่อผู้บันทึกก่อน', true); $('.rb-in', box).focus(); return null; }
+  if (!role) { toast('เลือกตำแหน่งงานของผู้บันทึก', true); $('.rb-sel', box).focus(); return null; }
+  const r = { name: name.slice(0, 60), role }; lsSet('recorder', JSON.stringify(r));
+  $('.rb-name', box).textContent = r.name; $('.rb-role', box).textContent = r.role;
+  $('.rb-view', box).classList.remove('hide'); $('.rb-form', box).classList.add('hide'); $('.rb-hint', box).classList.add('hide');
+  return r;
+}
+
+/* ---------- คิวบันทึกเบื้องหลัง: กดบันทึกแล้วกรอกชิ้นต่อไปได้ทันที ระบบอัปโหลดตามคิว (เก็บคิวในเครื่อง กันข้อมูลหาย) ---------- */
+const Q = { jobs: [], running: false };
+function qKey() { return 'addq_' + ((S.user && S.user.username) || ''); }
+function qLoad() { try { Q.jobs = JSON.parse(lsGet(qKey()) || '[]') || []; Q.jobs.forEach(j => { if (j.status === 'run') j.status = 'wait'; }); } catch (e) { Q.jobs = []; } }
+function qSave() { try { localStorage.setItem('qrreg_' + qKey(), JSON.stringify(Q.jobs)); Q.mem = false; } catch (e) { Q.mem = true; } }
+function qPending() { return Q.jobs.filter(j => j.status !== 'fail').length; }
+function qRender() {
+  let pill = $('#qPill');
+  if (!pill) { pill = document.createElement('button'); pill.id = 'qPill'; pill.type = 'button'; pill.className = 'qpill'; document.body.appendChild(pill); pill.onclick = () => { qRetryAll(); }; }
+  const n = qPending(), f = Q.jobs.filter(j => j.status === 'fail').length;
+  pill.style.display = n || f ? '' : 'none';
+  pill.classList.toggle('err', !!f && !n);
+  pill.textContent = n ? `กำลังบันทึกเบื้องหลัง ${n} รายการ…` + (f ? ` · ไม่สำเร็จ ${f}` : '') : f ? `บันทึกไม่สำเร็จ ${f} รายการ — แตะเพื่อลองใหม่` : '';
+  if (S.add && S.add.render) S.add.render();
+}
+function qRetryAll() { let k = 0; Q.jobs.forEach(j => { if (j.status === 'fail') { j.status = 'wait'; j.tries = 0; j.err = ''; k++; } }); if (k) { qSave(); qPump(); } }
+function qEnqueue(job) { Q.jobs.push(job); qSave(); qRender(); qPump(); }
+const qTransient = m => /simultaneous|too many|Service invoked|timed? ?out|Exceeded|เชื่อมต่อเซิร์ฟเวอร์ไม่ได้|ตอบกลับไม่ถูกต้อง|เซิร์ฟเวอร์ตอบกลับ 5|internal error|ลองใหม่|Failed to fetch|NetworkError|Load failed/i.test(m);
+async function qPump() {
+  if (Q.running || !S.session) return;
+  const job = Q.jobs.find(j => j.status === 'wait'); if (!job) { qRender(); return; }
+  Q.running = true; job.status = 'run'; qRender();
+  try {
+    const folderId = await ensurePlaceFolder(job.loc, job.prefix);
+    const upload = { folderId, name: fileNameFor(job.asset, job.photo.ext), mime: job.photo.mime, b64: job.photo.b64 };
+    let a;
+    try { a = (await run('addAsset', { asset: job.asset, upload })).asset; }
+    catch (e) {
+      if (!/ไม่รองรับคำสั่ง addAsset/.test(String(e.message))) throw e;
+      // Apps Script ยังเป็นเวอร์ชันเก่า → ทำแบบเดิม (อัปโหลด แล้วบันทึก)
+      a = { ...job.asset, drive_file_id: (await run('driveUpload', upload)).id };
+      let r = await api('assets.upsert', { mode: 'insert', rows: [a] });
+      if (!r.inserted) {
+        a.code = (await api('assets.nextCode', { prefix: job.prefix, loc: job.loc })).codes[0]; a.seq = codeSeq(a.code);
+        await run('driveRenameFile', a.drive_file_id, fileNameFor(a, '')).catch(() => null);
+        r = await api('assets.upsert', { mode: 'insert', rows: [a] });
+        if (!r.inserted) throw new Error('รหัส ' + a.code + ' ถูกใช้ไปแล้ว');
+      }
+    }
+    Q.jobs = Q.jobs.filter(j => j !== job);
+    if (S.unit && S.unit.prefix === job.prefix) { S.add.recent.unshift(a); (S.assets = S.assets || []).push(a); }
+    toast('บันทึกแล้ว: ' + a.code);
+  } catch (e) {
+    const m = String((e && e.message) || e);
+    job.tries = (job.tries || 0) + 1;
+    if (qTransient(m) && job.tries < 6) { job.status = 'wait'; setTimeout(qPump, Math.min(30000, 2500 * job.tries)); Q.running = false; qSave(); qRender(); return; }
+    job.status = 'fail'; job.err = m; toast(`บันทึก ${job.asset.code} ไม่สำเร็จ: ${m}`, true);
+  }
+  Q.running = false; qSave(); qRender();
+  if (Q.jobs.some(j => j.status === 'wait')) setTimeout(qPump, 50);
+}
+/** รหัสถัดไป: เผื่อรายการที่ยังรออยู่ในคิวของสถานที่เดียวกัน */
+function bumpCode(code, prefix, loc) {
+  const base = `${prefix}.${loc}.`;
+  let tail = code && code.startsWith(base) ? code.slice(base.length) : '';
+  Q.jobs.forEach(j => { if (j.prefix === prefix && j.loc === loc) { const t = j.asset.code.slice(base.length); if (/^\d{9}$/.test(t) && (!/^\d{9}$/.test(tail) || t >= tail)) tail = String(Number(t) + 1).padStart(9, '0'); } });
+  return /^\d{9}$/.test(tail) ? base + tail : code;
+}
+window.addEventListener('beforeunload', e => { if (qPending()) { e.preventDefault(); e.returnValue = ''; } });
+
 /* อุ่นเครื่องก่อนบันทึก: ให้ Apps Script ตรวจสิทธิ์โฟลเดอร์และเก็บแคชไว้ล่วงหน้า (ไม่รอผล ไม่แจ้งเตือน) */
 const WARM = {};
 function warmFolder(fid) {
@@ -535,6 +631,7 @@ VIEWS.add = async (main) => {
       ${u.drive_folder_id ? '' : `<div class="note" style="margin-top:8px">หน่วยงานนี้ยังไม่ได้ผูกโฟลเดอร์หลักใน Drive — ${isUnitUser() ? 'แจ้งผู้ดูแลระบบ (ADM-PR)' : 'ไปที่ “ตั้งค่าหน่วยงาน”'} ก่อน</div>`}
     </div>
   </div>
+  <div class="card">${recBox('addRec')}</div>
   <div class="card">
     <div class="grid g2">
       <div>
@@ -562,7 +659,7 @@ VIEWS.add = async (main) => {
     const loc = $('#addPlace').value; $('#addCode').value = '';
     if (!loc || loc === '__new') return;
     const r = await api('assets.nextCode', { prefix: u.prefix, loc }).catch(e => { toast(e.message, true); return null; });
-    if (r && $('#addPlace').value === loc) $('#addCode').value = r.codes[0];
+    if (r && $('#addPlace').value === loc) $('#addCode').value = bumpCode(r.codes[0], u.prefix, loc);
   };
   const folderBox = () => {
     const loc = $('#addPlace').value; const p = (S.places || []).find(x => x.loc === loc);
@@ -609,42 +706,43 @@ VIEWS.add = async (main) => {
     if (photo && photo.preview) { $('#addPrev').src = photo.preview; $('#addPrev').classList.remove('hide'); }
   };
   const renderRecent = () => {
-    $('#addRecent').innerHTML = S.add.recent.length ? `<div class="tablewrap"><table><thead><tr><th>รูป</th><th>รหัส</th><th>ชื่อ</th><th></th></tr></thead><tbody>${S.add.recent.map(a => `<tr><td class="thumb"><img src="${thumb(a.drive_file_id)}" alt=""></td><td>${esc(a.code)}</td><td>${esc(a.name)}</td><td><a href="${esc(cardUrl(a.code))}" target="_blank">เปิดการ์ด</a></td></tr>`).join('')}</tbody></table></div>` : '<div class="muted small">ยังไม่มี</div>';
+    const box = $('#addRecent'); if (!box) return;
+    const qs = Q.jobs.filter(j => j.prefix === u.prefix);
+    const qRows = qs.map(j => `<tr><td class="thumb"><img src="data:${esc(j.photo.mime)};base64,${j.photo.b64}" alt=""></td><td>${esc(j.asset.code)}</td><td>${esc(j.asset.name)}</td><td>${j.status === 'fail' ? `<span class="pill err" title="${esc(j.err || '')}">ไม่สำเร็จ</span> <button class="btn sm sec" data-qr="${esc(j.id)}">ลองใหม่</button> <button class="btn sm danger" data-qx="${esc(j.id)}">ยกเลิก</button>` : `<span class="pill warn">${j.status === 'run' ? 'กำลังบันทึก…' : 'รอคิว'}</span>`}</td></tr>`).join('');
+    const done = S.add.recent.map(a => `<tr><td class="thumb"><img src="${thumb(a.drive_file_id)}" alt=""></td><td>${esc(a.code)}</td><td>${esc(a.name)}</td><td><a href="${esc(cardUrl(a.code))}" target="_blank">เปิดการ์ด</a></td></tr>`).join('');
+    box.innerHTML = qRows || done ? `<div class="tablewrap"><table><thead><tr><th>รูป</th><th>รหัส</th><th>ชื่อ</th><th></th></tr></thead><tbody>${qRows}${done}</tbody></table></div>` : '<div class="muted small">ยังไม่มี</div>';
+    $$('[data-qr]', box).forEach(b => b.onclick = () => { const j = Q.jobs.find(x => x.id === b.dataset.qr); if (j) { j.status = 'wait'; j.tries = 0; qSave(); qPump(); } });
+    $$('[data-qx]', box).forEach(b => b.onclick = () => { if (!confirm('ยกเลิกรายการนี้? ข้อมูลและรูปที่ยังไม่ได้บันทึกจะหายไป')) return; Q.jobs = Q.jobs.filter(x => x.id !== b.dataset.qx); qSave(); qRender(); });
   };
-  renderRecent();
+  S.add.render = renderRecent;
+  bindRecBox('addRec');
+  renderRecent(); qPump();
   $('#addSave').onclick = async () => {
     const loc = $('#addPlace').value; const p = (S.places || []).find(x => x.loc === loc);
     if (!loc || loc === '__new') return toast('เลือกสถานที่ก่อน', true);
+    const rec = readRec('addRec'); if (!rec) return;
     if (!photo) return toast('แนบรูปก่อน', true);
     const name = $('#addName').value.trim(); if (!name) return toast('ใส่ชื่อทรัพย์สิน', true);
-    const res = await guard(async () => {
-      const pre = $('#addCode').value.trim();
-      const code = validCode(pre) && codeLoc(pre) === loc ? pre : (await api('assets.nextCode', { prefix: u.prefix, loc })).codes[0];
-      const a = {
-        code, seq: codeSeq(code), name, location: (p && p.location) || placeName(loc) || loc, made_date: $('#addMade').value.trim() || S.cfg.today,
-        price: blankish($('#addPrice').value) || 'N/A', warranty: blankish($('#addWarranty').value) || 'N/A', pv: blankish($('#addPv').value),
-        purchase_date: blankish($('#addPurchase').value), note: blankish($('#addNote').value),
-        header_title: u.header_title || `ทะเบียนทรัพย์สิน | ${u.name}`, org_name: ORG_NAME, created_by: CREATED_BY,
-      };
-      const folderId = await ensurePlaceFolder(loc, u.prefix);
-      const up = await run('driveUpload', { folderId, name: fileNameFor(a, photo.ext), mime: photo.mime, b64: photo.b64 });
-      a.drive_file_id = up.id;
-      let r = await api('assets.upsert', { mode: 'insert', rows: [a] });
-      if (!r.inserted) {
-        // มีคนบันทึกรหัสนี้ไปก่อน → ขอรหัสใหม่ เปลี่ยนชื่อรูปให้ตรง แล้วบันทึกอีกครั้ง
-        a.code = (await api('assets.nextCode', { prefix: u.prefix, loc })).codes[0]; a.seq = codeSeq(a.code);
-        await run('driveRenameFile', a.drive_file_id, fileNameFor(a, '').replace(/\.$/, '')).catch(() => null);
-        r = await api('assets.upsert', { mode: 'insert', rows: [a] });
-        if (!r.inserted) throw new Error('รหัส ' + a.code + ' ถูกใช้ไปแล้ว ลองกดบันทึกใหม่');
-      }
-      return a;
-    }, 'กำลังอัปโหลดรูปและบันทึก…');
-    if (!res) return;
-    S.add.recent.unshift(res); (S.assets = S.assets || []).push(res);
-    toast('บันทึกแล้ว: ' + res.code);
+    let code = $('#addCode').value.trim();
+    if (!(validCode(code) && codeLoc(code) === loc)) {
+      const r = await guard(() => api('assets.nextCode', { prefix: u.prefix, loc }), 'กำลังออกรหัส…'); if (!r) return;
+      code = bumpCode(r.codes[0], u.prefix, loc);
+    }
+    const a = {
+      code, seq: codeSeq(code), name, location: (p && p.location) || placeName(loc) || loc, made_date: $('#addMade').value.trim() || S.cfg.today,
+      price: blankish($('#addPrice').value) || 'N/A', warranty: blankish($('#addWarranty').value) || 'N/A', pv: blankish($('#addPv').value),
+      purchase_date: blankish($('#addPurchase').value), note: blankish($('#addNote').value),
+      header_title: u.header_title || `ทะเบียนทรัพย์สิน | ${u.name}`, org_name: ORG_NAME, created_by: CREATED_BY,
+      recorded_by: rec.name, recorded_role: rec.role,
+    };
+    qEnqueue({ id: 'q' + Date.now() + Math.random().toString(36).slice(2, 6), prefix: u.prefix, loc, asset: a, photo: { b64: photo.b64, mime: photo.mime, ext: photo.ext }, status: 'wait', tries: 0 });
+    if (Q.mem) toast('รับรายการแล้ว — อย่าปิดแอปจนกว่าป้าย “กำลังบันทึก” จะหายไป');
+    else toast('รับรายการแล้ว ' + code + ' · กรอกชิ้นต่อไปได้เลย');
     ['addName', 'addPrice', 'addWarranty', 'addPv', 'addPurchase', 'addNote'].forEach(id => { $('#' + id).value = ''; });
     $('#addPhoto').value = ''; photo = null; $('#addPrev').classList.add('hide');
-    renderRecent(); refreshCode();
+    $('#addCode').value = bumpCode(code, u.prefix, loc);
+    renderRecent();
+    const pc = $('#addPhoto').closest('.card'); if (pc) pc.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 };
 
@@ -756,26 +854,33 @@ function editDialog(code, after) {
     <div class="grid" style="align-content:start">${F.map(([k, l]) => `<label class="f">${l}${k === 'note' && isScrap(a) ? ' ' + SCRAP_PILL : ''}<input data-f="${k}" value="${esc(a[k] ?? '')}" ${canEdit ? '' : 'readonly'}>${k === 'note' && canEdit ? '<span class="small muted" style="font-weight:400">พิมพ์คำว่า “ชำรุด” หรือ “ซาก” → ระบบจัดเป็นซากทรัพย์สินอัตโนมัติ</span>' : ''}</label>`).join('')}</div>
   </div>
   ${canEdit ? '<label class="chk" style="margin-top:10px"><input type="checkbox" id="edRename"> เปลี่ยนชื่อไฟล์รูปใน Drive ให้ตรงกับข้อมูลใหม่ด้วย (ตามรูปแบบมาตรฐาน)</label>' : ''}
+  ${a.recorded_by || a.updated_by ? `<div class="small muted" style="margin-top:8px">${a.recorded_by ? `บันทึกโดย ${esc(a.recorded_by)}${a.recorded_role ? ' · ' + esc(a.recorded_role) : ''}` : ''}${a.recorded_by && a.updated_by ? ' &nbsp;|&nbsp; ' : ''}${a.updated_by ? `แก้ไขล่าสุดโดย ${esc(a.updated_by)}` : ''}</div>` : ''}
+  ${canEdit ? `<div style="margin-top:10px">${recBox('edRec')}</div>` : ''}
   </div>
   <div class="df">${canDel ? '<button class="btn danger" id="edDel" style="margin-right:auto">ลบรายการ</button>' : ''}<button class="btn sec" data-close>${canEdit ? 'ยกเลิก' : 'ปิด'}</button>${canEdit ? '<button class="btn" id="edSave">บันทึก</button>' : ''}</div>`;
   dlg.showModal();
   $$('[data-close]', dlg).forEach(b => b.onclick = () => dlg.close());
   let photo = null;
   if (canEdit) $('#edPhoto').onchange = async e => { const f = e.target.files[0]; if (!f) return; photo = await guard(() => resizePhoto(f), 'กำลังเตรียมรูป…'); if (photo && photo.preview) $('#edPrev').src = photo.preview; };
+  if (canEdit) bindRecBox('edRec');
   if (canEdit) $('#edSave').onclick = async () => {
     const fields = {}; $$('input[data-f]', dlg).forEach(i => { fields[i.dataset.f] = i.value.trim(); });
     if (!fields.name) return toast('ชื่อห้ามว่าง', true);
+    const rec = readRec('edRec'); if (!rec) return;
+    fields.updated_by = recText(rec);
     const ok = await guard(async () => {
       const merged = { ...a, ...fields };
-      if (photo) {
-        const folderId = await ensurePlaceFolder(codeLoc(a.code), String(a.code).split('.')[0]);
-        const up = await run('driveUpload', { folderId, name: fileNameFor(merged, photo.ext), mime: photo.mime, b64: photo.b64 });
-        fields.drive_file_id = up.id;
-      } else if ($('#edRename').checked && a.drive_file_id) {
-        const r = await run('driveRenameFile', a.drive_file_id, fileNameFor(merged, ''));
-        if (!r.ok) toast(r.message, true);
+      const o = { code: a.code, fields };
+      if (photo) o.upload = { folderId: await ensurePlaceFolder(codeLoc(a.code), String(a.code).split('.')[0]), name: fileNameFor(merged, photo.ext), mime: photo.mime, b64: photo.b64 };
+      else if ($('#edRename').checked && a.drive_file_id) { o.fileId = a.drive_file_id; o.renameTo = fileNameFor(merged, ''); }
+      let r;
+      try { r = await run('editAsset', o); }
+      catch (e) {
+        if (!/ไม่รองรับคำสั่ง editAsset/.test(String(e.message))) throw e;
+        if (o.upload) fields.drive_file_id = (await run('driveUpload', o.upload)).id;
+        else if (o.renameTo) { const x = await run('driveRenameFile', o.fileId, o.renameTo); if (!x.ok) toast(x.message, true); }
+        r = await api('assets.update', { code: a.code, fields });
       }
-      const r = await api('assets.update', { code: a.code, fields });
       Object.assign(a, r.asset); return true;
     }, 'กำลังบันทึก…');
     if (ok) { dlg.close(); toast('บันทึกแล้ว (การ์ดอาจใช้เวลา ~5 นาทีจึงเปลี่ยนในเครื่องที่เคยเปิด)'); after && after(); }
